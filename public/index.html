@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HANNAH TERMINAL</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--amber:#ffb000;--dim:#b37a00;--bg:#000;--panel:#0a0a00;--line:#3a2c00;--grn:#00e676;--red:#ff5252;--wht:#f5e9c9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--amber);font:14px/1.45 "SF Mono",Consolas,Menlo,monospace}
+header{display:flex;gap:12px;align-items:center;padding:8px 12px;border-bottom:2px solid var(--amber);flex-wrap:wrap}
+h1{font-size:18px;margin:0;letter-spacing:2px}h1 span{color:var(--wht)}
+#cmd{flex:1;min-width:220px;background:#111;color:var(--wht);border:1px solid var(--amber);padding:9px 12px;font:inherit;text-transform:uppercase}
+#cmd:focus{outline:2px solid var(--amber)}
+button{background:#1a1400;color:var(--amber);border:1px solid var(--dim);padding:5px 10px;font:inherit;cursor:pointer;min-height:32px}
+button.on,button:hover{background:var(--amber);color:#000}
+#tape{overflow:hidden;white-space:nowrap;border-bottom:1px solid var(--line);padding:4px 0;color:var(--wht)}
+#tape div{display:inline-block;animation:scroll 90s linear infinite}@keyframes scroll{to{transform:translateX(-50%)}}
+main{display:grid;grid-template-columns:2fr 1fr;gap:10px;padding:10px}@media(max-width:900px){main{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);background:var(--panel);padding:10px;min-width:0}
+.panel h2{margin:0 0 8px;font-size:13px;letter-spacing:2px;color:var(--wht)}
+#chart{height:420px}.up{color:var(--grn)}.dn{color:var(--red)}.dim{color:var(--dim)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:3px 6px;text-align:right}td:first-child,th:first-child{text-align:left}
+tr.clickable{cursor:pointer}tr.clickable:hover{background:#1a1400}
+a{color:var(--amber)} .news a{display:block;padding:5px 0;border-bottom:1px dotted var(--line);text-decoration:none}
+.news a:hover{color:var(--wht)} .big{font-size:26px;color:var(--wht)}
+#suggest{position:absolute;background:#111;border:1px solid var(--amber);z-index:9;min-width:320px}
+#suggest div{padding:7px 10px;cursor:pointer}#suggest div:hover{background:var(--amber);color:#000}
+footer{padding:10px 12px;color:var(--dim);border-top:1px solid var(--line)}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.grow{flex:1}
+</style></head><body>
+<header><h1>HANNAH <span>TERMINAL</span></h1>
+<div style="position:relative;flex:1;display:flex"><input id="cmd" placeholder="TICKER + FUNCTION — e.g. AAPL GP · MSFT FA · NVDA FIL · WEI · GC · TOP" autocomplete="off"><div id="suggest" hidden></div></div>
+<button id="refresh">⟳ REFRESH</button><span id="clock" class="dim"></span></header>
+<div id="tape"><div id="tapeInner">Loading tape…</div></div>
+<main>
+<section class="panel"><div class="row"><h2 id="title" class="grow">—</h2><span id="ranges"></span></div>
+<div id="quoteLine"></div><div id="chart"></div>
+<div id="detail"></div></section>
+<aside style="display:grid;gap:10px;align-content:start">
+<section class="panel"><h2>WEI — WORLD MARKETS</h2><div id="wei">Loading…</div></section>
+<section class="panel"><h2>GC — YIELD CURVE</h2><div id="gc">Loading…</div></section>
+<section class="panel"><h2>FX / COMMODITIES / CRYPTO</h2><div id="fxc">Loading…</div></section>
+<section class="panel"><h2>WATCHLIST <button id="addWatch" style="float:right">+ ADD CURRENT</button></h2><div id="watch">Loading…</div></section>
+<section class="panel news"><h2 id="newsTitle">TOP — NEWS</h2><div id="news">Loading…</div></section>
+</aside></main>
+<footer>Delayed public data via Yahoo Finance &amp; SEC EDGAR. Not investment advice. Functions: GP chart · FA financials (SEC XBRL) · FIL filings · TOP news · WEI markets · GC yields. Auto-refresh 60s, news 5min.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let symbol=localStorage.getItem("ht-symbol")||"AAPL", range="6M", fn="GP";
+let watch=JSON.parse(localStorage.getItem("ht-watch")||'["AAPL","MSFT","NVDA","VTI","SPY","PLTR"]');
+const fmt=(n,d=2)=>n==null||isNaN(n)?"—":Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const big=n=>n==null?"—":Math.abs(n)>=1e12?fmt(n/1e12)+"T":Math.abs(n)>=1e9?fmt(n/1e9)+"B":Math.abs(n)>=1e6?fmt(n/1e6)+"M":fmt(n,0);
+const cls=n=>n>0?"up":n<0?"dn":"dim", sgn=n=>(n>0?"+":"")+fmt(n);
+async function api(p){const r=await fetch(p);const d=await r.json();if(!r.ok||d.error)throw new Error(d.error||r.status);return d}
+const chart=LightweightCharts.createChart($("chart"),{layout:{background:{color:"#0a0a00"},textColor:"#ffb000"},
+ grid:{vertLines:{color:"#241b00"},horzLines:{color:"#241b00"}},timeScale:{timeVisible:true},autoSize:true});
+const candles=chart.addCandlestickSeries({upColor:"#00e676",downColor:"#ff5252",wickUpColor:"#00e676",wickDownColor:"#ff5252",borderVisible:false});
+const vol=chart.addHistogramSeries({priceScaleId:"vol",priceFormat:{type:"volume"}});
+chart.priceScale("vol").applyOptions({scaleMargins:{top:.82,bottom:0}});
+$("ranges").innerHTML=["1D","5D","1M","3M","6M","YTD","1Y","5Y"].map(r=>`<button data-r="${r}" class="${r===range?"on":""}">${r}</button>`).join(" ");
+$("ranges").onclick=e=>{if(e.target.dataset.r){range=e.target.dataset.r;[...$("ranges").children].forEach(b=>b.classList.toggle("on",b.dataset.r===range));loadChart()}};
+async function loadChart(){
+ try{const d=await api(`/api/chart?symbol=${encodeURIComponent(symbol)}&range=${range}`);
+  $("title").textContent=`${d.symbol} — ${d.name} (${d.exchange})`;
+  $("quoteLine").innerHTML=`<span class="big">${fmt(d.price)}</span> <span class="${cls(d.change)}">${sgn(d.change)} (${sgn(d.changePct)}%)</span>
+   <span class="dim">Day ${fmt(d.dayLow)}–${fmt(d.dayHigh)} · 52wk ${fmt(d.week52Low)}–${fmt(d.week52High)} · Vol ${big(d.volume)} · ${d.currency} · delayed</span>`;
+  const seen=new Set(),cs=d.candles.filter(c=>!seen.has(c.time)&&seen.add(c.time));
+  candles.setData(cs);vol.setData(cs.map(c=>({time:c.time,value:c.volume,color:c.close>=c.open?"#00e67655":"#ff525255"})));
+  chart.timeScale().fitContent();
+ }catch(e){$("quoteLine").innerHTML=`<span class="dn">${e.message}</span>`}
+}
+function tbl(rows){return `<table>${rows.map(r=>`<tr class="${r.click?"clickable":""}" ${r.click?`onclick="go('${r.click}')"`:""}>
+ <td>${r.label}</td><td>${fmt(r.price)}</td><td class="${cls(r.changePct)}">${sgn(r.changePct)}%</td></tr>`).join("")}</table>`}
+async function loadMarkets(){try{const d=await api("/api/markets");
+ $("wei").innerHTML=tbl(d.indices);$("fxc").innerHTML=tbl([...d.fx,...d.commodities,...d.crypto]);
+ const y=d.yields.filter(x=>x.price!=null);
+ $("gc").innerHTML=tbl(d.yields)+(y.length>1?`<div class="dim">10Y–3M spread: ${fmt((d.yields[2].price-d.yields[0].price)*100,0)} bp</div>`:"");
+ const tape=[...d.indices,...d.commodities,...d.crypto].map(x=>`${x.label} ${fmt(x.price)} <span class="${cls(x.changePct)}">${sgn(x.changePct)}%</span>`).join(" &nbsp;·&nbsp; ");
+ $("tapeInner").innerHTML=tape+" &nbsp;·&nbsp; "+tape;
+}catch(e){$("wei").textContent=e.message}}
+async function loadWatch(){try{const d=await api("/api/quotes?symbols="+watch.join(","));
+ $("watch").innerHTML=tbl(d.quotes.map(q=>({...q,label:q.symbol,click:q.symbol})));
+}catch(e){$("watch").textContent=e.message}}
+async function loadNews(){try{const d=await api("/api/news?symbol="+encodeURIComponent(symbol));
+ $("newsTitle").textContent=`TOP — ${symbol} NEWS`;
+ $("news").innerHTML=d.items.map(i=>`<a href="${i.link}" target="_blank" rel="noopener">${i.title}<br><span class="dim">${i.pubDate?new Date(i.pubDate).toLocaleString("en-US",{timeZone:"America/New_York"})+" ET":""}</span></a>`).join("")||"No headlines.";
+}catch(e){$("news").textContent=e.message}}
+async function loadDetail(){
+ if(fn==="GP"){$("detail").innerHTML="";return}
+ $("detail").innerHTML="Loading…";
+ try{
+  if(fn==="FIL"){const d=await api("/api/filings?symbol="+encodeURIComponent(symbol));
+   $("detail").innerHTML=`<h2>FIL — SEC FILINGS · ${d.name} · ${d.sic}</h2><table><tr><th>Form</th><th>Filed</th><th>Period</th><th></th></tr>${
+    d.filings.map(f=>`<tr><td>${f.form}</td><td>${f.filed}</td><td>${f.reportDate}</td><td><a href="${f.url}" target="_blank" rel="noopener">OPEN ↗</a></td></tr>`).join("")}</table>`}
+  else if(fn==="FA"){const d=await api("/api/fa?symbol="+encodeURIComponent(symbol));
+   const rows=Object.entries(d.data).filter(([,v])=>v).map(([k,v])=>`<tr><td>${v.label}</td>${v.rows.map(r=>`<td>${k==="epsDiluted"?fmt(r.val):big(r.val)}</td>`).join("")}</tr>`).join("");
+   const yrs=(d.data.revenue||d.data.netIncome)?.rows.map(r=>`<th>FY${r.fy||r.end.slice(0,4)}</th>`).join("")||"";
+   const R=d.ratios,rr=[["Gross margin",R.grossMarginPct,"%"],["Operating margin",R.operatingMarginPct,"%"],["Net margin",R.netMarginPct,"%"],
+    ["ROE",R.roePct,"%"],["Liabilities/Equity",R.debtToEquity,"x"],["Equity ratio",R.equityRatioPct,"%"]]
+    .filter(([,v])=>v!=null).map(([k,v,u])=>`<tr><td>${k}</td><td>${fmt(v)}${u}</td></tr>`).join("");
+   $("detail").innerHTML=`<h2>FA — FINANCIALS · ${d.name} <span class="dim">(${d.source})</span></h2>
+    <table><tr><th></th>${yrs}</tr>${rows}</table><h2 style="margin-top:10px">RATIOS (latest FY)</h2><table>${rr}</table>`}
+ }catch(e){$("detail").innerHTML=`<span class="dn">${e.message}</span>`}
+}
+window.go=s=>{symbol=s;localStorage.setItem("ht-symbol",s);loadAll()};
+function loadAll(){loadChart();loadNews();loadDetail()}
+const FNS=["GP","FA","FIL","TOP","WEI","GC"];
+$("cmd").addEventListener("keydown",e=>{if(e.key!=="Enter")return;
+ const parts=$("cmd").value.trim().toUpperCase().split(/\s+/);$("suggest").hidden=true;
+ if(parts.length===1&&["WEI","GC"].includes(parts[0])){document.querySelector(parts[0]==="WEI"?"#wei":"#gc").scrollIntoView({behavior:"smooth"});return}
+ if(parts[0])symbol=parts[0];
+ fn=FNS.includes(parts[1])?parts[1]:"GP"; if(fn==="TOP"){fn="GP";loadNews()}
+ localStorage.setItem("ht-symbol",symbol);$("cmd").value="";loadAll()});
+let deb;$("cmd").addEventListener("input",()=>{clearTimeout(deb);const q=$("cmd").value.trim();
+ if(q.length<2){$("suggest").hidden=true;return}
+ deb=setTimeout(async()=>{try{const d=await api("/api/search?q="+encodeURIComponent(q));
+  $("suggest").innerHTML=d.quotes.map(x=>`<div onclick="go('${x.symbol}');document.getElementById('suggest').hidden=true"><b>${x.symbol}</b> ${x.name} <span class="dim">${x.exchange} ${x.sector}</span></div>`).join("");
+  $("suggest").hidden=!d.quotes.length}catch{}},250)});
+$("addWatch").onclick=()=>{if(!watch.includes(symbol)){watch.push(symbol);localStorage.setItem("ht-watch",JSON.stringify(watch));loadWatch()}};
+$("refresh").onclick=()=>{loadAll();loadMarkets();loadWatch()};
+setInterval(()=>{$("clock").textContent=new Date().toLocaleTimeString("en-US",{timeZone:"America/New_York"})+" ET"},1000);
+loadAll();loadMarkets();loadWatch();
+setInterval(()=>{loadChart();loadMarkets();loadWatch()},60000);
+setInterval(loadNews,300000);
+</script></body></html>
